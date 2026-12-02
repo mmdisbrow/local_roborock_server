@@ -1,0 +1,12 @@
+{
+  "method": "get_network_info",
+  "response": {
+    "result": {
+      "ip": "192.0.2.1",
+      "ssid": "SSID_1",
+      "mac": "02:00:00:00:00:01",
+      "bssid": "02:00:00:00:00:01",
+      "rssi": -50
+    }
+  }
+}

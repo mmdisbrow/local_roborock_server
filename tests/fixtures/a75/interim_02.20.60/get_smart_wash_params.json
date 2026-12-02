@@ -1,0 +1,9 @@
+{
+  "method": "get_smart_wash_params",
+  "response": {
+    "result": {
+      "smart_wash": 0,
+      "wash_interval": 1200
+    }
+  }
+}

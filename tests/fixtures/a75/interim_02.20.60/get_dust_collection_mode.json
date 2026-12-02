@@ -1,0 +1,8 @@
+{
+  "method": "get_dust_collection_mode",
+  "response": {
+    "result": {
+      "mode": 0
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "method": "get_wash_towel_mode",
+  "response": {
+    "result": {
+      "wash_mode": 1
+    }
+  }
+}

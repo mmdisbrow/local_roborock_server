@@ -1,0 +1,8 @@
+{
+  "method": "app_get_carpet_deep_clean_status",
+  "response": {
+    "result": {
+      "status": 0
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "method": "get_collision_avoid_status",
+  "response": {
+    "result": {
+      "status": 1
+    }
+  }
+}
