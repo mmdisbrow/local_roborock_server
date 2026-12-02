@@ -1,0 +1,20 @@
+{
+  "method": "app_get_dryer_setting",
+  "response": {
+    "result": {
+      "status": 1,
+      "on": {
+        "cliff_on": 1000,
+        "cliff_off": 1000,
+        "count": 10,
+        "dry_time": 14400,
+        "dry_heating_film_time": 3600
+      },
+      "off": {
+        "cliff_on": 500,
+        "cliff_off": 500,
+        "count": 10
+      }
+    }
+  }
+}

@@ -1,0 +1,41 @@
+{
+  "method": "app_get_init_status",
+  "response": {
+    "result": [
+      {
+        "local_info": {
+          "name": "custom_A.03.0069_FCC",
+          "bom": "A.03.0069",
+          "location": "us",
+          "language": "en",
+          "wifiplan": "0x39",
+          "timezone": "US/Pacific",
+          "logserver": "awsusor0.fds.api.xiaomi.com",
+          "featureset": 1
+        },
+        "feature_info": [],
+        "new_feature_info": 2238601361260543,
+        "new_feature_info_str": "100A80505EDEFFFE",
+        "status_info": {
+          "state": 8,
+          "battery": 100,
+          "clean_time": 1176,
+          "clean_area": 20965000,
+          "error_code": 0,
+          "in_cleaning": 0,
+          "in_returning": 0,
+          "in_fresh_state": 1,
+          "lab_status": 1,
+          "water_box_status": 1,
+          "map_status": 3,
+          "is_locating": 0,
+          "lock_status": 0,
+          "water_box_mode": 202,
+          "distance_off": 0,
+          "water_box_carriage_status": 1,
+          "mop_forbidden_enable": 1
+        }
+      }
+    ]
+  }
+}

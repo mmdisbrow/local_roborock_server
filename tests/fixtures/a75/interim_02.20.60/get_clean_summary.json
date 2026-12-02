@@ -1,0 +1,15 @@
+{
+  "method": "get_clean_summary",
+  "response": {
+    "result": {
+      "clean_time": 74382,
+      "clean_area": 1159182500,
+      "clean_count": 31,
+      "dust_collection_count": 25,
+      "records": [
+        1672543330,
+        1672458041
+      ]
+    }
+  }
+}

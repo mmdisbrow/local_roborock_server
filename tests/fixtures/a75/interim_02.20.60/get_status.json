@@ -1,0 +1,56 @@
+{
+  "method": "get_status",
+  "response": {
+    "result": [
+      {
+        "msg_ver": 2,
+        "msg_seq": 458,
+        "state": 8,
+        "battery": 100,
+        "clean_time": 1176,
+        "clean_area": 20965000,
+        "error_code": 0,
+        "map_present": 1,
+        "in_cleaning": 0,
+        "in_returning": 0,
+        "in_fresh_state": 1,
+        "lab_status": 1,
+        "water_box_status": 1,
+        "back_type": -1,
+        "wash_phase": 0,
+        "wash_ready": 0,
+        "fan_power": 103,
+        "dnd_enabled": 0,
+        "map_status": 3,
+        "is_locating": 0,
+        "lock_status": 0,
+        "water_box_mode": 202,
+        "water_box_carriage_status": 1,
+        "mop_forbidden_enable": 1,
+        "adbumper_status": [
+          0,
+          0,
+          0
+        ],
+        "water_shortage_status": 0,
+        "dock_type": 8,
+        "dust_collection_status": 0,
+        "auto_dust_collection": 1,
+        "avoid_count": 19,
+        "mop_mode": 300,
+        "debug_mode": 0,
+        "collision_avoid_status": 1,
+        "switch_map_mode": 0,
+        "dock_error_status": 0,
+        "charge_status": 1,
+        "unsave_map_reason": 0,
+        "unsave_map_flag": 0,
+        "dss": 169,
+        "dry_status": 0,
+        "rdt": 0,
+        "clean_percent": 0,
+        "switch_status": 0
+      }
+    ]
+  }
+}

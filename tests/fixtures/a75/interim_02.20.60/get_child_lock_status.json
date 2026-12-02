@@ -1,0 +1,8 @@
+{
+  "method": "get_child_lock_status",
+  "response": {
+    "result": {
+      "lock_status": 0
+    }
+  }
+}

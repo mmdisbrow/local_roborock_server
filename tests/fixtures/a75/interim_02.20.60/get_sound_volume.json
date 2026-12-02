@@ -1,0 +1,8 @@
+{
+  "method": "get_sound_volume",
+  "response": {
+    "result": [
+      90
+    ]
+  }
+}

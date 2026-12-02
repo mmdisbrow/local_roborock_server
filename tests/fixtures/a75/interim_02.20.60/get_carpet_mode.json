@@ -1,0 +1,14 @@
+{
+  "method": "get_carpet_mode",
+  "response": {
+    "result": [
+      {
+        "enable": 1,
+        "current_integral": 1000,
+        "current_high": 500,
+        "current_low": 1000,
+        "stall_time": 10
+      }
+    ]
+  }
+}

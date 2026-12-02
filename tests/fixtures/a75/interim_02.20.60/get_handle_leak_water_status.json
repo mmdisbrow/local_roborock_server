@@ -1,0 +1,8 @@
+{
+  "method": "get_handle_leak_water_status",
+  "response": {
+    "result": {
+      "status": 0
+    }
+  }
+}

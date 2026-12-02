@@ -1,0 +1,25 @@
+{
+  "method": "get_customize_clean_mode",
+  "response": {
+    "result": [
+      {
+        "segment": 16,
+        "fan_power": 102,
+        "water_box_mode": 202,
+        "mop_mode": 300
+      },
+      {
+        "segment": 17,
+        "fan_power": 102,
+        "water_box_mode": 202,
+        "mop_mode": 300
+      },
+      {
+        "segment": 18,
+        "fan_power": 102,
+        "water_box_mode": 202,
+        "mop_mode": 300
+      }
+    ]
+  }
+}
