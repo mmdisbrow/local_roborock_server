@@ -16,10 +16,13 @@ def _status_after_reload(sim, robot=None) -> float:
     return elapsed
 
 
-def _stable_thread_count(reads: int = 10) -> int:
+def _stable_thread_count(reads: int = 10, timeout: float = 5.0) -> int:
     """The thread count once it has held for `reads` polls in a row, so closing connections have finished."""
+    deadline = time.monotonic() + timeout
     counts = [threading.active_count()]
     while len(counts) < reads or len(set(counts[-reads:])) > 1:
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"thread count did not stabilize within {timeout}s: {counts[-reads:]}")
         time.sleep(0.05)
         counts.append(threading.active_count())
     return counts[-1]
@@ -56,8 +59,11 @@ def test_reload_with_two_robots_connected(sim_a75):
 
 
 def test_reload_with_no_robot_connected_accepts_a_later_connect(sim_a75):
+    from tests.sim.run import wait_until
+
     robot = sim_a75.robot
     sim_a75.call(robot.stop())
+    sim_a75.call(wait_until(lambda: sim_a75.supervisor.runtime_state.health_snapshot()["active_mqtt_connections"] == 0))
 
     new = sim_a75.reload_tls()
     sim_a75.call(robot.start())

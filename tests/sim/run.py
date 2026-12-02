@@ -253,9 +253,13 @@ class Simulator:
         for robot in self.robots:
             await robot.stop()
         if self.supervisor is not None:
-            # A connection that closes after the proxy stops would restart its trace worker thread.
-            await wait_until(lambda: self.supervisor.runtime_state.health_snapshot()["active_mqtt_connections"] == 0)
-            await self.supervisor.stop()
+            try:
+                # A connection that closes after the proxy stops would restart its trace worker thread.
+                await wait_until(lambda: self.supervisor.runtime_state.health_snapshot()["active_mqtt_connections"] == 0)
+            except TimeoutError:
+                pass
+            finally:
+                await self.supervisor.stop()
 
     async def _add_robot(self) -> FakeRobot:
         identity = self.identities[len(self.robots)]
@@ -294,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
-    ports = SimPorts.from_base(args.port_base) if args.port_base else SimPorts.free()
+    ports = SimPorts.from_base(args.port_base) if args.port_base is not None else SimPorts.free()
     with tempfile.TemporaryDirectory(prefix="sim-a75-") as workdir:
         sim = Simulator(Path(workdir), ports=ports, fixture_dir=args.fixture)
         sim.start(robots=args.robots)

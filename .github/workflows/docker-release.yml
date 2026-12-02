@@ -39,7 +39,10 @@ jobs:
         run: uv sync --locked --extra dev
 
       - name: Install mosquitto
-        run: sudo apt-get update && sudo apt-get install -y mosquitto
+        run: |
+          sudo apt-get update && sudo apt-get install -y mosquitto
+          sudo systemctl stop mosquitto || true
+          sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.mosquitto || true
 
       - name: Run tests
         run: uv run pytest -q

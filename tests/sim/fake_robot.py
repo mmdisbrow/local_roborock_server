@@ -120,6 +120,8 @@ _FAULT_ANSWERS = {Fault.INVALID_PARAMETER: INVALID_PARAMETER, Fault.UNKNOWN_METH
 
 def load_fixture(fixture_dir: Path) -> tuple[dict[str, dict[str, Any]], dict[str, bytes]]:
     """Read a capture directory into RPC answers and map uploads, keyed by method."""
+    if not fixture_dir.is_dir():
+        raise FileNotFoundError(f"fixture directory does not exist: {fixture_dir}")
     answers: dict[str, dict[str, Any]] = {"get_server_timer": {"result": []}}
     maps: dict[str, bytes] = {}
     for path in sorted(fixture_dir.glob("*.json")):
@@ -165,7 +167,11 @@ class FakeRobot:
     async def start(self, timeout: float = 5.0) -> None:
         self.online.clear()
         self._task = asyncio.create_task(self._serve(), name=f"fake-a75-{self.identity.duid}")
-        await asyncio.wait_for(self.online.wait(), timeout)
+        try:
+            await asyncio.wait_for(self.online.wait(), timeout)
+        except BaseException:
+            await self.stop()
+            raise
 
     async def stop(self) -> None:
         task, self._task = self._task, None
