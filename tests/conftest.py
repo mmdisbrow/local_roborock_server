@@ -1,5 +1,8 @@
 from pathlib import Path
+import shutil
 import sys
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +15,19 @@ if src_str not in sys.path:
     sys.path.insert(0, src_str)
 
 from roborock_local_server.security import hash_password
+
+
+@pytest.fixture
+def sim_a75(tmp_path: Path):
+    """The release server, its embedded mosquitto and one fake a75 on free loopback ports."""
+    if shutil.which("mosquitto") is None:
+        pytest.skip("mosquitto is not on PATH; the simulator runs the server's embedded broker")
+    from tests.sim.run import Simulator, SimPorts
+
+    sim = Simulator(tmp_path / "sim", ports=SimPorts.free())
+    sim.start()
+    yield sim
+    sim.stop()
 
 
 def write_release_config(
