@@ -138,11 +138,6 @@ def test_a_whole_home_routine_sets_its_modes_and_repeat_then_starts(sim_a75, app
     ]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="S6: routine_runner translates scene steps and drops per-room new_segments (PR #298)",
-)
 def test_a_customize_routine_reaches_the_robot_with_its_per_room_settings(sim_a75, app):
     robot = sim_a75.robot
     per_room = [
@@ -160,11 +155,6 @@ def test_a_customize_routine_reaches_the_robot_with_its_per_room_settings(sim_a7
     assert {"set_custom_mode", "set_water_box_custom_mode", "set_mop_mode", "app_segment_clean"}.isdisjoint(robot.methods())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="S6: -10005 on optional preset setter aborts routine (issue #249)",
-)
 def test_a_refused_suction_preset_does_not_stop_the_rooms_from_being_cleaned(sim_a75, app):
     robot = sim_a75.robot
     robot.faults["do_scenes_segments"] = Fault.UNKNOWN_METHOD

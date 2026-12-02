@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import logging
 from pathlib import Path
@@ -15,6 +16,7 @@ from roborock_local_server.bundled_backend.shared.routine_runner import (
     RoutineRunner,
     RoutineStep,
     RoutineExecutionError,
+    SceneCommand,
     parse_scene_steps,
 )
 from roborock.roborock_typing import RoborockCommand
@@ -100,6 +102,20 @@ def _scene_with_zone_tid(
             separators=(",", ":"),
         ),
     }
+
+
+def _unknown_method() -> RoborockUnsupportedFeature:
+    return RoborockUnsupportedFeature("The method called is not recognized by the device.")
+
+
+def _refused(code: int) -> RoborockException:
+    return RoborockException({"code": code, "message": "refused"})
+
+
+def _refuse_native_scenes(command) -> None:
+    """Answer do_scenes_* as a robot without native scene support does, so steps run translated."""
+    if isinstance(command, SceneCommand):
+        raise _unknown_method()
 
 
 def test_repeating_scene_execute_requests_cancel(tmp_path: Path, monkeypatch) -> None:
@@ -246,6 +262,7 @@ def test_run_scene_syncs_scene_tids_before_step_commands(tmp_path: Path, monkeyp
                 return None
 
             async def send_command(self, command, params=None):
+                _refuse_native_scenes(command)
                 sent_commands.append((command, params))
                 return ["ok"]
 
@@ -296,6 +313,7 @@ def test_run_scene_sends_repeat_times_as_object_before_app_start(
                 return None
 
             async def send_command(self, command, params=None):
+                _refuse_native_scenes(command)
                 sent_commands.append((command, params))
                 return ["ok"]
 
@@ -412,6 +430,7 @@ def test_run_scene_retries_step_start_when_device_is_action_locked(tmp_path: Pat
 
             async def send_command(self, command, params=None):
                 nonlocal segment_attempts
+                _refuse_native_scenes(command)
                 sent_commands.append((command, params))
                 if command == RoborockCommand.APP_SEGMENT_CLEAN:
                     segment_attempts += 1
@@ -786,6 +805,7 @@ def test_run_scene_with_unset_mop_mode_reaches_app_start(tmp_path: Path, monkeyp
                 return None
 
             async def send_command(self, command, params=None):
+                _refuse_native_scenes(command)
                 # Firmware rejects out-of-range settings such as [-1].
                 if params == [-1]:
                     raise RoborockException({"code": -10007, "message": "invalid params"})
@@ -836,6 +856,7 @@ def test_run_scene_skips_unsupported_setting_and_still_starts(
                 return None
 
             async def send_command(self, command, params=None):
+                _refuse_native_scenes(command)
                 if command == unsupported_command:
                     raise RoborockUnsupportedFeature("The method called is not recognized by the device.")
                 sent_commands.append(command)
@@ -870,6 +891,7 @@ def test_run_scene_aborts_when_start_command_is_unsupported(tmp_path: Path, monk
                 return None
 
             async def send_command(self, command, params=None):
+                _refuse_native_scenes(command)
                 if command == RoborockCommand.APP_START:
                     raise RoborockUnsupportedFeature("The method called is not recognized by the device.")
                 return ["ok"]
@@ -1143,3 +1165,235 @@ def test_a_native_schedule_starts_when_an_s6_style_timer_entry_is_on(tmp_path: P
 def test_a_native_schedule_is_skipped_when_an_s6_style_timer_entry_is_off(tmp_path: Path, monkeypatch) -> None:
     sent = _run_native_step_against(tmp_path, monkeypatch, S6_TIMER_OFF)
     assert sent == [routine_runner_module.SchedulerCommand.GET_SERVER_TIMER]
+
+
+class _Robot:
+    """Stands in for every _RoutineMqttClient: records each command and raises the errors scripted per method.
+
+    An error list is used up one answer at a time, after which the method succeeds.
+    """
+
+    def __init__(self, monkeypatch, **errors: Exception | list[Exception]) -> None:
+        self.sent: list[tuple[str, object]] = []
+        self._errors = errors
+        robot = self
+
+        class Client:
+            def __init__(self, *args) -> None:
+                pass
+
+            async def connect(self) -> None:
+                pass
+
+            async def close(self) -> None:
+                pass
+
+            async def send_command(self, command, params=None):
+                return robot.answer(command.value, params)
+
+            async def wait_for_step_complete(self) -> None:
+                pass
+
+            async def wait_for_dock_settle(self, *, initial_delay_seconds: float = 15.0) -> None:
+                pass
+
+        monkeypatch.setattr(routine_runner_module, "_RoutineMqttClient", Client)
+
+    def answer(self, method: str, params: object) -> list[str]:
+        self.sent.append((method, copy.deepcopy(params)))
+        error = self._errors.get(method)
+        if isinstance(error, list):
+            error = error.pop(0) if error else None
+        if error is not None:
+            raise error
+        return ["ok"]
+
+    def methods(self) -> list[str]:
+        return [method for method, _ in self.sent]
+
+
+def _scene_of(*steps: tuple[str, object], device_id: str = "device-a") -> dict[str, object]:
+    items = [
+        {"id": index, "type": "CMD", "name": f"Step {index}", "finishDpIds": [130],
+         "param": json.dumps({"method": method, "params": params})}
+        for index, (method, params) in enumerate(steps, start=1)
+    ]
+    return {"id": 2001, "name": "Native", "device_id": device_id, "param": json.dumps({"action": {"items": items}})}
+
+
+def _run(runner: RoutineRunner, scene: dict[str, object]) -> None:
+    asyncio.run(runner._run_scene(scene=scene, steps=parse_scene_steps(scene)))
+
+
+# A Customize routine as the app saves it: custom codes 106/204/302 tell the robot to read each room's new_segments.
+CUSTOMIZE_PARAMS = {
+    "data": [{
+        "tid": "1795105757294", "segs": [{"sid": 16}, {"sid": 18}], "repeat": 1,
+        "fan_power": 106, "water_box_mode": 204, "mop_mode": 302,
+        "new_segments": [
+            {"id": 16, "fan_power": 101, "water_box_mode": 201, "mop_mode": 300, "repeat": 1},
+            {"id": 18, "fan_power": 104, "water_box_mode": 203, "mop_mode": 301, "repeat": 2},
+        ],
+    }],
+    "source": 101,
+}
+KITCHEN_PARAMS = {"data": [{"tid": "1795105757295", "segs": [{"sid": 16}], "fan_power": 104, "repeat": 1}]}
+HALL_PARAMS = {"data": [{"tid": "1795105757296", "segs": [{"sid": 18}], "fan_power": 103, "repeat": 1}]}
+KITCHEN_TRANSLATED = ["set_custom_mode", "app_segment_clean"]
+TWO_ROOM_SYNC = ("reunion_scenes", {"data": [{"tid": "1795105757295"}, {"tid": "1795105757296"}]})
+
+
+def test_scene_customize_step_is_sent_natively(tmp_path: Path, monkeypatch) -> None:
+    robot = _Robot(monkeypatch)
+
+    _run(RoutineRunner(_test_context(tmp_path)), _scene_of(("do_scenes_segments", CUSTOMIZE_PARAMS)))
+
+    assert robot.sent == [
+        ("reunion_scenes", {"data": [{"tid": "1795105757294"}]}),
+        ("do_scenes_segments", CUSTOMIZE_PARAMS),
+    ]
+
+
+def test_native_zone_step_drops_hydrated_ranges(tmp_path: Path, monkeypatch) -> None:
+    robot = _Robot(monkeypatch, do_scenes_zones=_refused(-10005))
+    scene = _scene_with_zone_tid(scene_id=7, device_id="device-a", name="Zone", tid="1795108470001", zid=1,
+                                 range_coords=[23100, 21400, 24600, 22900])
+
+    _run(RoutineRunner(_test_context(tmp_path)), scene)
+
+    assert robot.sent[1:] == [
+        ("do_scenes_zones", {"data": [{"tid": "1795108470001", "zones": [{"zid": 1, "repeat": 1}],
+                                       "fan_power": 108, "repeat": 1}]}),
+        ("set_custom_mode", [108]),
+        # The translated fallback still has the range the native command left out.
+        ("app_zoned_clean", [[23100, 21400, 24600, 22900, 1]]),
+    ]
+
+
+def test_unknown_native_method_translates_and_is_remembered_per_device(tmp_path: Path, monkeypatch) -> None:
+    robot = _Robot(monkeypatch, do_scenes_segments=_unknown_method())
+    runner = RoutineRunner(_test_context(tmp_path))
+    two_rooms = [("do_scenes_segments", KITCHEN_PARAMS), ("do_scenes_segments", HALL_PARAMS)]
+
+    _run(runner, _scene_of(*two_rooms))
+    assert robot.methods()[1:] == ["do_scenes_segments", *KITCHEN_TRANSLATED, *KITCHEN_TRANSLATED]
+
+    robot.sent.clear()
+    _run(runner, _scene_of(*two_rooms))
+    assert "do_scenes_segments" not in robot.methods()
+
+    robot.sent.clear()
+    _run(runner, _scene_of(*two_rooms, device_id="device-b"))
+    assert robot.methods()[1] == "do_scenes_segments"
+
+
+def test_refused_native_step_translates_that_step_only(tmp_path: Path, monkeypatch) -> None:
+    robot = _Robot(monkeypatch, do_scenes_segments=[_refused(-10005)])
+
+    _run(RoutineRunner(_test_context(tmp_path)),
+         _scene_of(("do_scenes_segments", KITCHEN_PARAMS), ("do_scenes_segments", HALL_PARAMS)))
+
+    assert robot.sent == [
+        TWO_ROOM_SYNC,
+        ("do_scenes_segments", KITCHEN_PARAMS),
+        ("set_custom_mode", [104]),
+        ("app_segment_clean", [{"segments": [16], "repeat": 1}]),
+        ("do_scenes_segments", HALL_PARAMS),
+    ]
+
+
+def test_native_step_retried_when_action_locked(tmp_path: Path, monkeypatch) -> None:
+    robot = _Robot(monkeypatch, do_scenes_segments=[_refused(-10007), _refused(-10007)])
+
+    _run(RoutineRunner(_test_context(tmp_path)), _scene_of(("do_scenes_segments", KITCHEN_PARAMS)))
+
+    assert robot.methods()[1:] == ["do_scenes_segments"] * 3
+
+
+def test_native_timeout_aborts_without_translating(tmp_path: Path, monkeypatch) -> None:
+    # The robot may have started cleaning, so translating would start a second clean.
+    robot = _Robot(monkeypatch, do_scenes_segments=RoutineExecutionError("Command do_scenes_segments timed out"))
+
+    with pytest.raises(RoutineExecutionError, match="timed out"):
+        _run(RoutineRunner(_test_context(tmp_path)),
+             _scene_of(("do_scenes_segments", KITCHEN_PARAMS), ("do_scenes_segments", HALL_PARAMS)))
+
+    assert robot.methods()[1:] == ["do_scenes_segments"]
+
+
+def test_schedule_synthesized_segments_step_is_never_native(tmp_path: Path, monkeypatch) -> None:
+    # A schedule without a robot-side timer becomes a do_scenes_segments step that has no tid to run natively.
+    from roborock_local_server.bundled_backend.shared.schedule_runner import steps_for_job
+
+    robot = _Robot(monkeypatch)
+    entry = {"repeat": 2, "segments": "16,18", "fan_power": 104, "water_box_mode": 203, "mop_mode": 300}
+    steps = steps_for_job({"id": 1, "param": {"method": "server_scheduled_start", "params": [entry]}})
+    scene = {"id": 1, "name": "Schedule 1", "device_id": "device-a"}
+
+    asyncio.run(RoutineRunner(_test_context(tmp_path))._run_steps(scene=scene, steps=steps, sync_scene_tids=False))
+
+    assert robot.sent == [
+        ("set_custom_mode", [104]),
+        ("set_water_box_custom_mode", [203]),
+        ("set_mop_mode", [300]),
+        ("app_segment_clean", [{"segments": [16, 18], "repeat": 2}]),
+    ]
+
+
+@pytest.mark.parametrize(
+    "refused_setting",
+    ["set_custom_mode", "set_water_box_custom_mode", "set_mop_mode", "set_mop_template_id", "set_clean_repeat_times"],
+)
+def test_setting_param_error_is_skipped_and_step_starts(tmp_path: Path, monkeypatch, refused_setting: str) -> None:
+    # Issue #249: a Q Revo Edge refused set_custom_mode [104] with -10005 and the routine never sent app_start.
+    robot = _Robot(monkeypatch, do_scenes_app_start=_unknown_method(), **{refused_setting: _refused(-10005)})
+    settings = {"fan_power": 104, "water_box_mode": 202, "mop_mode": 300, "mop_template_id": 1}
+
+    _run(RoutineRunner(_test_context(tmp_path)), _app_start_scene(scene_id=1, device_id="device-a", settings=settings))
+
+    assert robot.methods() == [
+        "do_scenes_app_start",
+        "set_custom_mode",
+        "set_water_box_custom_mode",
+        "set_mop_mode",
+        "set_mop_template_id",
+        "set_clean_repeat_times",
+        "app_start",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("method", "params", "start_command"),
+    [
+        ("do_scenes_segments", KITCHEN_PARAMS, "app_segment_clean"),
+        ("do_scenes_app_start", [{"fan_power": 104, "repeat": 1}], "app_start"),
+    ],
+)
+def test_start_command_param_error_still_aborts(
+    tmp_path: Path, monkeypatch, method: str, params: object, start_command: str
+) -> None:
+    robot = _Robot(monkeypatch, **{method: _unknown_method(), start_command: _refused(-10005)})
+
+    with pytest.raises(RoborockException):
+        _run(RoutineRunner(_test_context(tmp_path)), _scene_of((method, params), (method, params)))
+
+    assert robot.methods()[-1] == start_command
+    assert robot.methods().count(start_command) == 1
+
+
+def test_schedule_app_start_fallback_survives_setter_param_error(tmp_path: Path, monkeypatch) -> None:
+    robot = _Robot(monkeypatch, app_start=[_refused(-10005)], set_custom_mode=_refused(-10005))
+    step = _schedule_step(fan_power=104, water_box_mode=203, mop_mode=300)
+    scene = {"id": 1, "name": "Schedule 1", "device_id": "device-a"}
+
+    asyncio.run(RoutineRunner(_test_context(tmp_path))._run_steps(scene=scene, steps=[step], sync_scene_tids=False))
+
+    assert robot.methods() == [
+        "app_start",
+        "set_custom_mode",
+        "set_water_box_custom_mode",
+        "set_mop_mode",
+        "set_clean_repeat_times",
+        "app_start",
+    ]
+    assert robot.sent[-1] == ("app_start", None)

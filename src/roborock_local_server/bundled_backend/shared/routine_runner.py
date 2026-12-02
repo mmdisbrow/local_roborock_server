@@ -27,7 +27,7 @@ def _ensure_local_python_roborock_on_path() -> None:
 _ensure_local_python_roborock_on_path()
 
 from roborock.data import RRiot, Reference, RoborockInCleaning, StatusV2
-from roborock.exceptions import RoborockUnsupportedFeature
+from roborock.exceptions import RoborockException, RoborockUnsupportedFeature
 from roborock.mqtt.roborock_session import create_mqtt_session
 from roborock.protocol import create_mqtt_decoder, create_mqtt_encoder, create_mqtt_params
 from roborock.protocols.v1_protocol import RequestMessage, create_security_data, decode_rpc_response
@@ -71,20 +71,25 @@ class SchedulerCommand(StrEnum):
     GET_SERVER_TIMER = "get_server_timer"
 
 
+class SceneCommand(StrEnum):
+    """A scene step method the robot runs itself, per-room Customize settings included."""
+
+    DO_SCENES_APP_START = "do_scenes_app_start"
+    DO_SCENES_SEGMENTS = "do_scenes_segments"
+    DO_SCENES_ZONES = "do_scenes_zones"
+
+
 # A whole-home clean started by a schedule rather than a scene; see commands_for_step.
 SCHEDULE_APP_START = "schedule_app_start"
 # Any schedule that knows its robot-side timer id; the robot runs it itself when asked this way.
 SCHEDULE_SERVER_START = "schedule_server_start"
-_SUPPORTED_METHODS = {
-    "do_scenes_app_start",
-    "do_scenes_segments",
-    "do_scenes_zones",
-}
+_SUPPORTED_METHODS = frozenset(SceneCommand)
 _STEP_START_COMMANDS = {
     RoborockCommand.APP_START,
     RoborockCommand.APP_SEGMENT_CLEAN,
     RoborockCommand.APP_ZONED_CLEAN,
     SchedulerCommand.SERVER_SCHEDULED_START,
+    *SceneCommand,
 }
 _ACTION_LOCK_ERROR_CODES = {-10003, -10007}
 _PARAM_ERROR_CODE = -10005
@@ -106,7 +111,7 @@ class RoutineExecutionError(RuntimeError):
 
 @dataclass(frozen=True)
 class RoutineCommand:
-    command: RoborockCommand | SchedulerCommand
+    command: RoborockCommand | SchedulerCommand | SceneCommand
     params: dict[str, Any] | list[Any] | None = None
 
 
@@ -117,6 +122,8 @@ class RoutineStep:
     method: str
     params: dict[str, Any] | list[Any] | None
     finish_dp_ids: tuple[int, ...]
+    # Stored by the app with a robot-side tid, so the robot can run it as is.
+    native: bool = False
 
 
 @dataclass
@@ -265,6 +272,7 @@ def parse_scene_steps(scene: dict[str, Any]) -> list[RoutineStep]:
                 method=method,
                 params=inner.get("params"),
                 finish_dp_ids=finish_ids,
+                native=True,
             )
         )
     return steps
@@ -421,10 +429,27 @@ def commands_for_step(step: RoutineStep) -> list[RoutineCommand]:
     raise RoutineExecutionError(f"Unsupported step method {step.method!r}")
 
 
+def native_step_command(step: RoutineStep) -> RoutineCommand:
+    """The stored scene step, unchanged but for the zone ranges the server hydrated into it.
+
+    The robot knows each zone by its tid and zid, and the app never sends ranges with do_scenes_zones.
+    """
+    params = copy.deepcopy(step.params)
+    if step.method == SceneCommand.DO_SCENES_ZONES and isinstance(params, dict):
+        for entry in params.get("data") or []:
+            if not isinstance(entry, dict):
+                continue
+            for zone in entry.get("zones") or []:
+                if isinstance(zone, dict):
+                    zone.pop("range", None)
+    return RoutineCommand(SceneCommand(step.method), params)
+
+
 # Preset commands a step sends before its start command. If the device does not
-# know one of them ("unknown_method"), the step still starts with the device's
-# current setting instead of not starting at all. Start commands are never
-# optional: a failed start must abort the routine and surface the error.
+# know one of them ("unknown_method") or refuses its value (-10005), the step
+# still starts with the device's current setting instead of not starting at all.
+# Start commands are never optional: a failed start must abort the routine and
+# surface the error.
 _OPTIONAL_SETTING_COMMANDS = {
     RoborockCommand.SET_CUSTOM_MODE,
     RoborockCommand.SET_WATER_BOX_CUSTOM_MODE,
@@ -445,8 +470,10 @@ def fallback_commands_for_step(step: RoutineStep) -> list[RoutineCommand] | None
     return commands_for_step(replace(step, method="do_scenes_app_start"))
 
 
-def _is_optional_unsupported_command(command: RoborockCommand, exc: Exception) -> bool:
-    return command in _OPTIONAL_SETTING_COMMANDS and isinstance(exc, RoborockUnsupportedFeature)
+def _is_skippable_setting_error(command: RoborockCommand | SchedulerCommand | SceneCommand, exc: Exception) -> bool:
+    return command in _OPTIONAL_SETTING_COMMANDS and (
+        isinstance(exc, RoborockUnsupportedFeature) or _exception_error_code(exc) == _PARAM_ERROR_CODE
+    )
 
 
 def _exception_error_payload(exc: Exception) -> dict[str, Any] | None:
@@ -600,7 +627,7 @@ class _RoutineMqttClient:
 
     async def send_command(
         self,
-        command: RoborockCommand | SchedulerCommand,
+        command: RoborockCommand | SchedulerCommand | SceneCommand,
         params: dict[str, Any] | list[Any] | None = None,
     ) -> Any:
         if self._session is None:
@@ -794,6 +821,7 @@ class RoutineRunner:
     def __init__(self, context: ServerContext) -> None:
         self._context = context
         self._tasks_by_device: dict[str, _ActiveRoutine] = {}
+        self._native_unsupported: set[str] = set()
         self._logger = (
             context.loggers.get("api")
             or context.loggers.get("unknown")
@@ -1029,18 +1057,17 @@ class RoutineRunner:
             try:
                 await client.send_command(routine_command.command, routine_command.params)
                 return
-            except RoborockUnsupportedFeature as exc:
-                if not _is_optional_unsupported_command(routine_command.command, exc):
-                    raise
-                logger.warning(
-                    "Skipping unsupported routine command step=%s method=%s command=%s: %s",
-                    step.step_id,
-                    step.method,
-                    routine_command.command.value,
-                    exc,
-                )
-                return
             except Exception as exc:  # noqa: BLE001
+                if _is_skippable_setting_error(routine_command.command, exc):
+                    logger.warning(
+                        "Skipping refused routine setting step=%s method=%s command=%s code=%s: %s",
+                        step.step_id,
+                        step.method,
+                        routine_command.command.value,
+                        _exception_error_code(exc),
+                        exc,
+                    )
+                    return
                 if (
                     routine_command.command in _STEP_START_COMMANDS
                     and step.method != SCHEDULE_SERVER_START
@@ -1085,6 +1112,51 @@ class RoutineRunner:
                 step=step,
                 routine_command=routine_command,
             )
+
+    async def _start_step_natively(
+        self,
+        *,
+        client: _RoutineMqttClient,
+        logger: logging.LoggerAdapter,
+        step: RoutineStep,
+        device_id: str,
+    ) -> bool:
+        """Send the stored step as is; False means translate it instead.
+
+        A timeout propagates: the robot may have started, so translating could start a second clean.
+        """
+        if device_id in self._native_unsupported:
+            return False
+        routine_command = native_step_command(step)
+        logger.info(
+            "Routine step=%s method=%s native params=%s",
+            step.step_id,
+            step.method,
+            routine_command.params,
+        )
+        try:
+            await self._send_step_command(client=client, logger=logger, step=step, routine_command=routine_command)
+        except RoborockUnsupportedFeature as exc:
+            self._native_unsupported.add(device_id)
+            logger.warning(
+                "Device %s does not run %s natively (%s); translating its scene steps from now on; "
+                "per-room Customize settings will not apply",
+                device_id,
+                step.method,
+                exc,
+            )
+            return False
+        except RoborockException as exc:
+            logger.warning(
+                "Robot refused native step=%s method=%s code=%s (%s); translating; "
+                "per-room Customize settings will not apply",
+                step.step_id,
+                step.method,
+                _exception_error_code(exc),
+                _exception_error_message(exc),
+            )
+            return False
+        return True
 
     async def _run_scene(self, *, scene: dict[str, Any], steps: list[RoutineStep]) -> None:
         await self._run_steps(scene=scene, steps=steps, sync_scene_tids=True)
@@ -1143,20 +1215,24 @@ class RoutineRunner:
                     logger.info("Skipping schedule: dispatch window expired")
                     return
                 waits_for_step_complete = RoborockDataProtocol.TASK_COMPLETE.value in step.finish_dp_ids
-                try:
-                    await self._send_step_commands(
-                        client=client, logger=logger, step=step, commands=commands_for_step(step)
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    fallback = fallback_commands_for_step(step)
-                    if fallback is None or _exception_error_code(exc) != _PARAM_ERROR_CODE:
-                        raise
-                    logger.warning(
-                        "Robot refused the single start step=%s (%s); sending the settings as separate commands",
-                        step.step_id,
-                        _exception_error_message(exc),
-                    )
-                    await self._send_step_commands(client=client, logger=logger, step=step, commands=fallback)
+                started = step.native and await self._start_step_natively(
+                    client=client, logger=logger, step=step, device_id=device_id
+                )
+                if not started:
+                    try:
+                        await self._send_step_commands(
+                            client=client, logger=logger, step=step, commands=commands_for_step(step)
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        fallback = fallback_commands_for_step(step)
+                        if fallback is None or _exception_error_code(exc) != _PARAM_ERROR_CODE:
+                            raise
+                        logger.warning(
+                            "Robot refused the single start step=%s (%s); sending the settings as separate commands",
+                            step.step_id,
+                            _exception_error_message(exc),
+                        )
+                        await self._send_step_commands(client=client, logger=logger, step=step, commands=fallback)
                 if waits_for_step_complete:
                     logger.info("Waiting for ready state step=%s scene=%s", step.step_id, _scene_name(scene))
                     await client.wait_for_step_complete()
